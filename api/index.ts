@@ -794,11 +794,12 @@ export function createApiApp(): express.Express {
 
   app.post("/api/macro/analyze", async (req, res) => {
     try {
-      const { prompt, mode, activeReportSummary } = req.body as {
+      const body = (req.body && typeof req.body === "object" ? req.body : {}) as {
         prompt?: string;
         mode?: "auto" | "force-scan" | "follow-up";
         activeReportSummary?: string;
       };
+      const { prompt, mode, activeReportSummary } = body;
 
       if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
         res.status(400).json({ error: "Please enter a prompt or paste a macro report." });
@@ -1136,10 +1137,13 @@ STRICT OUTPUT & STYLE RULES:
       BATS: 5,
     };
 
+    const tvController = new AbortController();
+    const tvTimer = setTimeout(() => tvController.abort(), 5500);
     try {
       const response = await fetch("https://scanner.tradingview.com/america/scan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: tvController.signal,
         body: JSON.stringify({
           filter: [
             { left: "name", operation: "in_range", right: tickers },
@@ -1337,6 +1341,8 @@ STRICT OUTPUT & STYLE RULES:
       }
     } catch (err) {
       console.warn("TradingView scanner fetch warning:", err);
+    } finally {
+      clearTimeout(tvTimer);
     }
 
     return result;
@@ -1635,10 +1641,11 @@ STRICT OUTPUT & STYLE RULES:
 
   app.post("/api/stocks/sentiment", async (req, res) => {
     try {
-      const { tickers, activeClusters } = req.body as {
+      const body = (req.body && typeof req.body === "object" ? req.body : {}) as {
         tickers?: string[];
         activeClusters?: { id: string; name: string; score: number; biasLabel: string }[];
       };
+      const { tickers, activeClusters } = body;
 
       if (!Array.isArray(tickers) || tickers.length === 0) {
         res.status(400).json({ error: "Please provide at least one stock ticker." });
@@ -1955,24 +1962,34 @@ RULES:
       const round2 = (v: unknown): number | null =>
         typeof v === "number" && Number.isFinite(v) ? Number(v.toFixed(2)) : null;
 
-      const [globalResp, usResp] = await Promise.all([
-        fetch("https://scanner.tradingview.com/global/scan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            symbols: { tickers: ["CBOE:VIX", "TVC:VIX", "TVC:US10Y", "TVC:DXY"] },
-            columns: ["name", "close", "change", "Perf.W", "Perf.1M"],
+      const tapeController = new AbortController();
+      const tapeTimer = setTimeout(() => tapeController.abort(), 5000);
+      let globalResp: Response;
+      let usResp: Response;
+      try {
+        [globalResp, usResp] = await Promise.all([
+          fetch("https://scanner.tradingview.com/global/scan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: tapeController.signal,
+            body: JSON.stringify({
+              symbols: { tickers: ["CBOE:VIX", "TVC:VIX", "TVC:US10Y", "TVC:DXY"] },
+              columns: ["name", "close", "change", "Perf.W", "Perf.1M"],
+            }),
           }),
-        }),
-        fetch("https://scanner.tradingview.com/america/scan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            symbols: { tickers: ["AMEX:SPY", "AMEX:RSP"] },
-            columns: ["name", "close", "change", "Perf.W", "Perf.1M"],
+          fetch("https://scanner.tradingview.com/america/scan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: tapeController.signal,
+            body: JSON.stringify({
+              symbols: { tickers: ["AMEX:SPY", "AMEX:RSP"] },
+              columns: ["name", "close", "change", "Perf.W", "Perf.1M"],
+            }),
           }),
-        }),
-      ]);
+        ]);
+      } finally {
+        clearTimeout(tapeTimer);
+      }
 
       const rows = new Map<
         string,

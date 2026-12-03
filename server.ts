@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { createServer as createViteServer } from "vite";
+import { parseMacroMarkdownReport } from "./src/utils/parseMacroMarkdown";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -793,10 +794,24 @@ async function startServer() {
       }
 
       const trimmedPrompt = prompt.trim();
-      const ai = getGeminiClient();
 
       // Case 1: User pasted a completed 7-section markdown report directly into the chat
       if (isPreGeneratedReport(trimmedPrompt)) {
+        const deterministicReport = parseMacroMarkdownReport(trimmedPrompt);
+        if (
+          deterministicReport.section1.baselineMetrics.length >= 4 &&
+          deterministicReport.section3.clusters.length >= 4
+        ) {
+          res.json({
+            type: "report",
+            mode: "parsed-report",
+            report: deterministicReport,
+            assistantMessage: "Input successfully parsed into the dashboard.",
+          });
+          return;
+        }
+
+        const ai = getGeminiClient();
         const cleanedMarkdown = sanitizeMacroOutput(trimmedPrompt);
         const structured = await structureMarkdownIntoReport(ai, cleanedMarkdown);
         const report = {
@@ -816,6 +831,8 @@ async function startServer() {
         });
         return;
       }
+
+      const ai = getGeminiClient();
 
       // Case 2: Full Global Macro Scan (live Google Search grounded + optional Parallel Search depth)
       if (mode === "force-scan" || (mode !== "follow-up" && isFullScanPrompt(trimmedPrompt))) {
@@ -1123,10 +1140,13 @@ STRICT OUTPUT & STYLE RULES:
       BATS: 5,
     };
 
+    const tvController = new AbortController();
+    const tvTimer = setTimeout(() => tvController.abort(), 5500);
     try {
       const response = await fetch("https://scanner.tradingview.com/america/scan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: tvController.signal,
         body: JSON.stringify({
           filter: [
             { left: "name", operation: "in_range", right: tickers },
@@ -1324,6 +1344,8 @@ STRICT OUTPUT & STYLE RULES:
       }
     } catch (err) {
       console.warn("TradingView scanner fetch warning:", err);
+    } finally {
+      clearTimeout(tvTimer);
     }
 
     return result;
@@ -1622,10 +1644,11 @@ STRICT OUTPUT & STYLE RULES:
 
   app.post("/api/stocks/sentiment", async (req, res) => {
     try {
-      const { tickers, activeClusters } = req.body as {
+      const body = (req.body && typeof req.body === "object" ? req.body : {}) as {
         tickers?: string[];
         activeClusters?: { id: string; name: string; score: number; biasLabel: string }[];
       };
+      const { tickers, activeClusters } = body;
 
       if (!Array.isArray(tickers) || tickers.length === 0) {
         res.status(400).json({ error: "Please provide at least one stock ticker." });
@@ -1942,24 +1965,34 @@ RULES:
       const round2 = (v: unknown): number | null =>
         typeof v === "number" && Number.isFinite(v) ? Number(v.toFixed(2)) : null;
 
-      const [globalResp, usResp] = await Promise.all([
-        fetch("https://scanner.tradingview.com/global/scan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            symbols: { tickers: ["CBOE:VIX", "TVC:VIX", "TVC:US10Y", "TVC:DXY"] },
-            columns: ["name", "close", "change", "Perf.W", "Perf.1M"],
+      const tapeController = new AbortController();
+      const tapeTimer = setTimeout(() => tapeController.abort(), 5000);
+      let globalResp: Response;
+      let usResp: Response;
+      try {
+        [globalResp, usResp] = await Promise.all([
+          fetch("https://scanner.tradingview.com/global/scan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: tapeController.signal,
+            body: JSON.stringify({
+              symbols: { tickers: ["CBOE:VIX", "TVC:VIX", "TVC:US10Y", "TVC:DXY"] },
+              columns: ["name", "close", "change", "Perf.W", "Perf.1M"],
+            }),
           }),
-        }),
-        fetch("https://scanner.tradingview.com/america/scan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            symbols: { tickers: ["AMEX:SPY", "AMEX:RSP"] },
-            columns: ["name", "close", "change", "Perf.W", "Perf.1M"],
+          fetch("https://scanner.tradingview.com/america/scan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: tapeController.signal,
+            body: JSON.stringify({
+              symbols: { tickers: ["AMEX:SPY", "AMEX:RSP"] },
+              columns: ["name", "close", "change", "Perf.W", "Perf.1M"],
+            }),
           }),
-        }),
-      ]);
+        ]);
+      } finally {
+        clearTimeout(tapeTimer);
+      }
 
       const rows = new Map<
         string,

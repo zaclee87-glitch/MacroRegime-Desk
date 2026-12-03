@@ -3,6 +3,7 @@ import { MessageSquare, PanelLeftClose, PanelLeftOpen, Play } from 'lucide-react
 import { DEFAULT_MACRO_PROMPT, INITIAL_REFERENCE_REPORT } from './data/referenceBaseline';
 import { ChatMessage, LiveMarketTape, MacroReport, StockWatchlistItem } from './types/macro';
 import { summarizeReportForChat } from './utils/markdownReport';
+import { isPreGeneratedReport, parseMacroMarkdownReport } from './utils/parseMacroMarkdown';
 import {
   createEmptyWatchlistItem,
   DEFAULT_WATCHLIST_STRING,
@@ -165,6 +166,14 @@ function sanitizeMacroReport(rep: MacroReport): MacroReport {
 function isCompleteMacroReport(r: unknown): r is MacroReport {
   if (!r || typeof r !== 'object') return false;
   const rep = r as Partial<MacroReport>;
+  if (rep.sourceLabel === 'Parsed Report') {
+    return (
+      Array.isArray(rep.section1?.baselineMetrics) &&
+      rep.section1.baselineMetrics.length >= 4 &&
+      Array.isArray(rep.section3?.clusters) &&
+      rep.section3.clusters.length >= 4
+    );
+  }
   return (
     Array.isArray(rep.section1?.baselineMetrics) &&
     rep.section1.baselineMetrics.length >= 6 &&
@@ -611,6 +620,31 @@ export default function App() {
       timestamp: nowTime,
     };
     setMessages((prev) => [...prev, userMsg]);
+
+    if (mode !== 'follow-up' && isPreGeneratedReport(prompt)) {
+      const parsedLocal = parseMacroMarkdownReport(prompt);
+      if (
+        parsedLocal.section1.baselineMetrics.length >= 4 &&
+        parsedLocal.section3.clusters.length >= 4
+      ) {
+        const newReport = sanitizeMacroReport(parsedLocal);
+        setReports((prev) => [newReport, ...prev.filter((r) => r.id !== newReport.id)]);
+        setActiveReportId(newReport.id);
+        setViewMode('dashboard');
+
+        const assistantMsg: ChatMessage = {
+          id: `a-${uid()}`,
+          role: 'assistant',
+          content: 'Input successfully parsed into the dashboard.',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          reportId: newReport.id,
+          mode: 'parsed-report',
+        };
+        setMessages((prev) => [...prev, assistantMsg]);
+        return;
+      }
+    }
+
     setIsLoading(true);
 
     try {
